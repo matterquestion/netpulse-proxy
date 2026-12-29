@@ -1,0 +1,473 @@
+diff --git a/Android.mk b/Android.mk
+index 4750901..7a3d593 100644
+--- a/Android.mk
++++ b/Android.mk
+@@ -45,7 +45,7 @@ HEV_SOCKS5_TUNNEL_LDFLAGS := \
+ 
+ # Shared library build
+ include $(CLEAR_VARS)
+-LOCAL_MODULE := hev-socks5-tunnel
++LOCAL_MODULE := netpulse-routing
+ LOCAL_SRC_FILES := $(HEV_SOCKS5_TUNNEL_SRC)
+ LOCAL_C_INCLUDES := $(HEV_SOCKS5_TUNNEL_INCLUDES)
+ LOCAL_CFLAGS += -DFD_SET_DEFINED -DSOCKLEN_T_DEFINED -DENABLE_LIBRARY
+diff --git a/src/hev-jni.c b/src/hev-jni.c
+index 66322b1..f2e138e 100644
+--- a/src/hev-jni.c
++++ b/src/hev-jni.c
+@@ -24,10 +24,10 @@
+ 
+ /* clang-format off */
+ #ifndef PKGNAME
+-#define PKGNAME hev/htproxy
++#define PKGNAME com/netpulse/proxy
+ #endif
+ #ifndef CLSNAME
+-#define CLSNAME TProxyService
++#define CLSNAME RoutingTunnel
+ #endif
+ /* clang-format on */
+ 
+@@ -43,6 +43,8 @@ struct _ThreadData
+     int fd;
+ };
+ 
++int np_policy_fd = -1;
++int np_proxy_port;
+ static atomic_int is_running;
+ static int thread_joinable;
+ static JavaVM *java_vm;
+@@ -51,13 +53,48 @@ static pthread_mutex_t mutex;
+ static pthread_key_t current_jni_env;
+ 
+ static jboolean native_start_service (JNIEnv *env, jobject thiz,
+-                                      jstring conig_path, jint fd);
++                                      jstring conig_path, jint fd, jint policy_fd, jint port);
+ static jboolean native_stop_service (JNIEnv *env, jobject thiz);
+ static jboolean native_is_running (JNIEnv *env, jobject thiz);
+ static jlongArray native_get_stats (JNIEnv *env, jobject thiz);
+ 
++extern int np_find_owner (int, int, int, long long);
++
++static jint
++native_owner (JNIEnv *env, jobject thiz, jint proto, jint port, jint listener, jlong start)
++{
++    return np_find_owner (proto, port, listener, start);
++}
++
++extern int np_usage_snapshot (int64_t *out, int capacity);
++extern void np_reset_usage (void);
++
++static jlongArray
++native_usage (JNIEnv *env, jobject thiz)
++{
++    const int capacity = 4096 * 3;
++    jlong *values = malloc (sizeof (jlong) * capacity);
++    if (!values)
++        return NULL;
++    int n = np_usage_snapshot (values, capacity);
++    jlongArray result = (*env)->NewLongArray (env, n);
++    if (result)
++        (*env)->SetLongArrayRegion (env, result, 0, n, values);
++    free (values);
++    return result;
++}
++
++static void
++native_reset_usage (JNIEnv *env, jobject thiz)
++{
++    np_reset_usage ();
++}
++
+ static JNINativeMethod native_methods[] = {
+-    { "TProxyStartService", "(Ljava/lang/String;I)Z",
++    { "usage", "()[J", (void *)native_usage },
++    { "resetUsage", "()V", (void *)native_reset_usage },
++    { "lookupOwner", "(IIIJ)I", (void *)native_owner },
++    { "TProxyStartService", "(Ljava/lang/String;III)Z",
+       (void *)native_start_service },
+     { "TProxyStopService", "()Z", (void *)native_stop_service },
+     { "TProxyIsRunning", "()Z", (void *)native_is_running },
+@@ -113,7 +150,7 @@ thread_handler (void *data)
+ }
+ 
+ static jboolean
+-native_start_service (JNIEnv *env, jobject thiz, jstring config_path, jint fd)
++native_start_service (JNIEnv *env, jobject thiz, jstring config_path, jint fd, jint policy_fd, jint port)
+ {
+     const jbyte *bytes;
+     ThreadData *tdata;
+@@ -133,6 +170,8 @@ native_start_service (JNIEnv *env, jobject thiz, jstring config_path, jint fd)
+     tdata = malloc (sizeof (ThreadData));
+     if (!tdata)
+         goto exit;
++    np_policy_fd = policy_fd;
++    np_proxy_port = port;
+     tdata->fd = fd;
+ 
+     bytes = (const jbyte *)(*env)->GetStringUTFChars (env, config_path, NULL);
+diff --git a/src/hev-socks5-session-tcp.c b/src/hev-socks5-session-tcp.c
+index 24e5072..ff2a024 100644
+--- a/src/hev-socks5-session-tcp.c
++++ b/src/hev-socks5-session-tcp.c
+@@ -69,6 +69,7 @@ tcp_splice_f (HevSocks5SessionTCP *self)
+             else
+                 res = -1;
+         } else {
++            np_count (self->data.usage_slot, s, 0);
+             hev_task_mutex_lock (self->mutex);
+             while (s > 0) {
+                 u16_t n = (s > 0xffff) ? 0xffff : s;
+@@ -105,6 +106,7 @@ tcp_splice_b (HevSocks5SessionTCP *self)
+             else
+                 res = -1;
+         } else {
++            np_count (self->data.usage_slot, 0, s);
+             hev_ring_buffer_write_finish (self->buffer, s);
+         }
+     } else {
+diff --git a/src/hev-socks5-session-udp.c b/src/hev-socks5-session-udp.c
+index 6c6f001..f38eebd 100644
+--- a/src/hev-socks5-session-udp.c
++++ b/src/hev-socks5-session-udp.c
+@@ -128,6 +128,7 @@ hev_socks5_session_udp_fwd_f (HevSocks5SessionUDP *self)
+             frame = container_of (node, HevSocks5UDPFrame, node);
+             buf = frame->data;
+ 
++            np_count (self->data.usage_slot, buf->len, 0);
+             hev_list_del (&self->frame_list, node);
+             hev_free (frame);
+             pbuf_free (buf);
+@@ -218,6 +219,8 @@ hev_socks5_session_udp_fwd_b (HevSocks5SessionUDP *self, char *buf,
+         return -1;
+     }
+ 
++    for (int j = 0; j < res; j++)
++        np_count (self->data.usage_slot, 0, msgv[j].len);
+     hev_socks5_session_udp_update (self, 1);
+ 
+     gso = hev_tunnel_get_offload () & HEV_TUNNEL_OFFLOAD_UDP;
+diff --git a/src/hev-socks5-session.c b/src/hev-socks5-session.c
+index b70b254..166d735 100644
+--- a/src/hev-socks5-session.c
++++ b/src/hev-socks5-session.c
+@@ -9,6 +9,12 @@
+ 
+ #include <errno.h>
+ #include <string.h>
++#include <sys/time.h>
++#include <pthread.h>
++#include <stdatomic.h>
++#include <arpa/inet.h>
++#include <hev-socks5-udp.h>
++#include "hev-compiler.h"
+ 
+ #include <hev-task.h>
+ #include <hev-task-io.h>
+@@ -23,8 +29,125 @@
+ 
+ #include "hev-socks5-session.h"
+ 
++// One writer (the tunnel thread). JNI reads snapshots and can zero the
++// counters concurrently. Slots stay stable for the entire process lifetime.
++#define UID_SLOTS 4096
++static struct {
++    atomic_int key;
++    atomic_ullong up, down;
++} usage[UID_SLOTS];
++
++static unsigned int
++usage_slot (int uid)
++{
++    if (uid < 0)
++        return 0;
++    for (unsigned int n = 0; n < UID_SLOTS - 1; n++) {
++        unsigned int i = 1 + ((unsigned int)uid + n) % (UID_SLOTS - 1);
++        if (!atomic_load (&usage[i].key))
++            atomic_store (&usage[i].key, uid + 1);
++        if (atomic_load (&usage[i].key) == uid + 1)
++            return i;
++    }
++    return 0;
++}
++
++void
++np_count (unsigned int slot, unsigned long long up, unsigned long long down)
++{
++    if (up)
++        atomic_fetch_add_explicit (&usage[slot].up, up, memory_order_relaxed);
++    if (down)
++        atomic_fetch_add_explicit (&usage[slot].down, down, memory_order_relaxed);
++}
++
++int
++np_usage_snapshot (int64_t *out, int capacity)
++{
++    int n = 0;
++    for (int i = 0; i < UID_SLOTS && n + 3 <= capacity; i++) {
++        unsigned long long up = atomic_load (&usage[i].up);
++        unsigned long long down = atomic_load (&usage[i].down);
++        if (!up && !down)
++            continue;
++        out[n++] = atomic_load (&usage[i].key) - 1;
++        out[n++] = up;
++        out[n++] = down;
++    }
++    return n;
++}
++
++void
++np_reset_usage (void)
++{
++    for (int i = 0; i < UID_SLOTS; i++) {
++        atomic_store (&usage[i].up, 0);
++        atomic_store (&usage[i].down, 0);
++    }
++}
++
++// Only live SOCKS sockets can be attributed. TCP and UDP port spaces
++// overlap, as do the two listeners. Never infer identity from a website.
++static pthread_mutex_t owners_lock = PTHREAD_MUTEX_INITIALIZER;
++static HevSocks5SessionData *owners;
++
++static void
++publish_owner (HevSocks5SessionData *sd, int fd, int listener)
++{
++    struct sockaddr_storage addr;
++    socklen_t len = sizeof (addr);
++    struct timeval now;
++    if (sd->owner_uid < 0 || getsockname (fd, (struct sockaddr *)&addr, &len))
++        return;
++    if (addr.ss_family == AF_INET)
++        sd->local_port = ntohs (((struct sockaddr_in *)&addr)->sin_port);
++    else if (addr.ss_family == AF_INET6)
++        sd->local_port = ntohs (((struct sockaddr_in6 *)&addr)->sin6_port);
++    if (!sd->local_port)
++        return;
++    gettimeofday (&now, NULL);
++    sd->opened = (long long)now.tv_sec * 1000 + now.tv_usec / 1000;
++    sd->listener = listener;
++    pthread_mutex_lock (&owners_lock);
++    sd->owner_next = owners;
++    owners = sd;
++    pthread_mutex_unlock (&owners_lock);
++}
++
++int
++np_find_owner (int protocol, int source_port, int listener, long long start)
++{
++    int uid = -1;
++    pthread_mutex_lock (&owners_lock);
++    for (HevSocks5SessionData *it = owners; it; it = it->owner_next) {
++        if (it->tuple[0] == protocol && it->local_port == source_port &&
++            it->listener == listener && start >= it->opened) {
++            uid = it->owner_uid;
++            break;
++        }
++    }
++    pthread_mutex_unlock (&owners_lock);
++    return uid;
++}
++
++void
++np_remove_owner (HevListNode *node)
++{
++    HevSocks5SessionData *sd = container_of (node, HevSocks5SessionData, node);
++    if (!sd->local_port)
++        return;
++    pthread_mutex_lock (&owners_lock);
++    for (HevSocks5SessionData **it = &owners; *it; it = &(*it)->owner_next) {
++        if (*it == sd) {
++            *it = sd->owner_next;
++            break;
++        }
++    }
++    pthread_mutex_unlock (&owners_lock);
++}
++
+ void
+-hev_socks5_session_run (HevSocks5Session *self)
++hev_socks5_session_run (HevSocks5Session *self, int port)
+ {
+     HevSocks5SessionIface *iface;
+     HevConfigServer *srv;
+@@ -39,12 +162,16 @@ hev_socks5_session_run (HevSocks5Session *self)
+ 
+     hev_socks5_set_addr_family (HEV_SOCKS5 (self), srv->addr_family);
+     res = hev_socks5_client_connect (HEV_SOCKS5_CLIENT (self), srv->addr,
+-                                     srv->port);
++                                     port);
+     if (res < 0) {
+         LOG_I ("%p socks5 session connect", self);
+         return;
+     }
+ 
++    HevListNode *node = hev_socks5_session_get_node (self);
++    HevSocks5SessionData *sd = container_of (node, HevSocks5SessionData, node);
++    if (sd->tuple[0] == 6)
++        publish_owner (sd, HEV_SOCKS5 (self)->fd, port);
+     if (srv->user && srv->pass) {
+         hev_socks5_client_set_auth (HEV_SOCKS5_CLIENT (self), srv->user,
+                                     srv->pass);
+@@ -58,6 +185,9 @@ hev_socks5_session_run (HevSocks5Session *self)
+     }
+ 
+     iface = HEV_OBJECT_GET_IFACE (self, HEV_SOCKS5_SESSION_TYPE);
++    if (sd->tuple[0] == 17)
++        publish_owner (sd, hev_socks5_udp_get_fd (HEV_SOCKS5_UDP (self)), port);
++    sd->usage_slot = usage_slot (sd->owner_uid);
+     iface->splicer (self);
+ }
+ 
+diff --git a/src/hev-socks5-session.h b/src/hev-socks5-session.h
+index 2f3e333..053f720 100644
+--- a/src/hev-socks5-session.h
++++ b/src/hev-socks5-session.h
+@@ -27,6 +27,13 @@ struct _HevSocks5SessionData
+     HevListNode node;
+     HevTask *task;
+     HevSocks5Session *self;
++    unsigned char tuple[13];
++    int owner_uid;
++    unsigned int usage_slot;
++    int local_port;
++    int listener;
++    long long opened;
++    HevSocks5SessionData *owner_next;
+ };
+ 
+ struct _HevSocks5SessionIface
+@@ -39,7 +46,10 @@ struct _HevSocks5SessionIface
+ 
+ void *hev_socks5_session_iface (void);
+ 
+-void hev_socks5_session_run (HevSocks5Session *self);
++void np_count (unsigned int slot, unsigned long long up, unsigned long long down);
++int np_find_owner (int protocol, int source_port, int listener, long long start);
++void np_remove_owner (HevListNode *node);
++void hev_socks5_session_run (HevSocks5Session *self, int port);
+ void hev_socks5_session_terminate (HevSocks5Session *self);
+ int hev_socks5_session_idle_wait (HevSocks5Session *self, int released);
+ int hev_socks5_session_readable (int fd);
+diff --git a/src/hev-socks5-tunnel.c b/src/hev-socks5-tunnel.c
+index 3fc4ff0..5395669 100644
+--- a/src/hev-socks5-tunnel.c
++++ b/src/hev-socks5-tunnel.c
+@@ -74,6 +74,79 @@ static struct tcp_pcb *tcp;
+ static struct udp_pcb *udp;
+ 
+ static HevTaskMutex mutex;
++static HevTaskMutex policy_mutex;
++extern int np_policy_fd;
++extern int np_proxy_port;
++
++// lwIP accepts the application's connection, so "remote" is the Android
++// socket owner. Keep the original IPs even for MapDNS destinations.
++static void
++save_tuple (HevListNode *node, int protocol, ip_addr_t *src, u16_t sport,
++            const ip_addr_t *dst, u16_t dport)
++{
++    HevSocks5SessionData *sd = container_of (node, HevSocks5SessionData, node);
++    unsigned char *p = sd->tuple;
++    p[0] = IP_IS_V4 (src) && IP_IS_V4 (dst) ? protocol : 0;
++    memcpy (p + 1, &ip_2_ip4 (src)->addr, 4);
++    p[5] = sport >> 8;
++    p[6] = sport;
++    memcpy (p + 7, &ip_2_ip4 (dst)->addr, 4);
++    p[11] = dport >> 8;
++    p[12] = dport;
++}
++
++// One request per new session, no per-packet JNI. Serialize just the UID
++// queries on a private socketpair and yield while Android does the lookup.
++static int
++policy_port (HevListNode *node, int normal)
++{
++    HevSocks5SessionData *sd = container_of (node, HevSocks5SessionData, node);
++    HevTask *task = hev_task_self ();
++    int fd, wait = 1500, port = np_proxy_port ? np_proxy_port : normal;
++    unsigned char answer[5];
++    size_t used = 0;
++    sd->owner_uid = -1;
++    sd->local_port = 0;
++    if (!sd->tuple[0])
++        return port;
++
++    hev_task_mutex_lock (&policy_mutex);
++    fd = np_policy_fd;
++    if (fd < 0 || !READ_ONCE (run))
++        goto done;
++    if (hev_task_add_fd (task, fd, POLLIN) < 0)
++        goto done;
++    if (send (fd, sd->tuple, sizeof (sd->tuple), MSG_NOSIGNAL | MSG_DONTWAIT)
++        != sizeof (sd->tuple))
++        goto broken;
++    for (;;) {
++        int n = recv (fd, answer + used, sizeof (answer) - used, MSG_DONTWAIT);
++        if (n > 0) {
++            unsigned int uid;
++            used += n;
++            if (used < sizeof (answer))
++                continue;
++            memcpy (&uid, answer + 1, sizeof (uid));
++            sd->owner_uid = (int)ntohl (uid);
++            if (answer[0] == 0)
++                port = normal;
++            break;
++        }
++        if (n == 0 || errno != EAGAIN || !READ_ONCE (run) || wait <= 0)
++            goto broken;
++        wait = hev_task_sleep (wait);
++    }
++    goto remove;
++broken:
++    // Never consume a delayed answer for the next connection.
++    shutdown (fd, SHUT_RDWR);
++    np_policy_fd = -1;
++remove:
++    hev_task_del_fd (task, fd);
++done:
++    hev_task_mutex_unlock (&policy_mutex);
++    return port;
++}
+ static HevTask *task_event;
+ static HevTask *task_lwip_io;
+ static HevTask *task_lwip_timer;
+@@ -213,7 +286,10 @@ hev_socks5_session_task_entry (void *data)
+ {
+     HevSocks5Session *s = data;
+ 
+-    hev_socks5_session_run (s);
++    int port = policy_port (hev_socks5_session_get_node (s),
++                            hev_config_get_socks5_server ()->port);
++    hev_socks5_session_run (s, port);
++    np_remove_owner (hev_socks5_session_get_node (s));
+ 
+     hev_socks5_tunnel_delete_session (hev_socks5_session_get_node (s));
+     hev_object_unref (HEV_OBJECT (s));
+@@ -271,6 +347,8 @@ tcp_accept_handler (void *arg, struct tcp_pcb *pcb, err_t err)
+ 
+     hev_socks5_session_set_task (HEV_SOCKS5_SESSION (tcp), task);
+     node = hev_socks5_session_get_node (HEV_SOCKS5_SESSION (tcp));
++    save_tuple (node, 6, &pcb->remote_ip, pcb->remote_port,
++                &pcb->local_ip, pcb->local_port);
+     hev_socks5_tunnel_insert_session (node);
+     hev_task_run (task, hev_socks5_session_task_entry, tcp);
+     hev_task_wakeup (task_lwip_timer);
+@@ -363,6 +441,8 @@ udp_recv_handler (void *arg, struct udp_pcb *pcb, struct pbuf *p,
+ 
+     hev_socks5_session_set_task (HEV_SOCKS5_SESSION (udp), task);
+     node = hev_socks5_session_get_node (HEV_SOCKS5_SESSION (udp));
++    // The first datagram hasn't populated pcb->local_ip/port yet.
++    save_tuple (node, 17, &pcb->remote_ip, pcb->remote_port, addr, port);
+     hev_socks5_tunnel_insert_session (node);
+     hev_task_run (task, hev_socks5_session_task_entry, udp);
+     hev_task_wakeup (task_lwip_timer);
+@@ -836,6 +916,7 @@ hev_socks5_tunnel_init (int tun_fd)
+ #endif
+ 
+     hev_task_mutex_init (&mutex);
++    hev_task_mutex_init (&policy_mutex);
+ 
+     atomic_fetch_or (&tsync, SYNC_SEND);
+ 

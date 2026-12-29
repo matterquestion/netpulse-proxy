@@ -1,0 +1,54 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install dependencies & build web bundle
+        run: |
+          npm ci
+          npm run build:web
+
+      - name: Download Mihomo Android arm64 binary & GeoIP database
+        run: |
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a android/app/src/main/assets
+          curl -fSL "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.2/mihomo-android-arm64-v8-v1.19.2.gz" -o mihomo.gz
+          gunzip -c mihomo.gz > android/app/src/main/jniLibs/arm64-v8a/libmihomo.so
+          chmod +x android/app/src/main/jniLibs/arm64-v8a/libmihomo.so
+          curl -fSL "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb" -o android/app/src/main/assets/country.mmdb
+          curl -fSL "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat" -o android/app/src/main/assets/geosite.dat
+
+      - name: Sync Capacitor Android project
+        run: npx cap sync android
+
+      - name: Build Debug APK
+        working-directory: android
+        run: ./gradlew assembleDebug
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NetPulseProxy-Android-arm64-debug
+          path: android/app/build/outputs/apk/debug/*.apk
