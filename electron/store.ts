@@ -92,6 +92,12 @@ export class AppStore {
     return this.data.settings;
   }
 
+  public replaceCatalog(subscriptions: SubscriptionSource[], nodes: ProxyNode[]): void {
+    this.data.subscriptions = subscriptions;
+    this.data.nodes = nodes;
+    this.saveNow();
+  }
+
   public setSubscriptions(subs: SubscriptionSource[]): void {
     this.data.subscriptions = subs;
     this.saveNow();

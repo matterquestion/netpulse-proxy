@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   Check,
+  ChevronDown,
   CloudDownload,
   Gauge,
   Plus,
@@ -15,11 +16,15 @@ import { countryCodeToFlag, delayColorClass, formatBytes, formatDelay } from '..
 import { detectNodeRegion, REGION_ORDER, REGIONS } from '../../shared/region';
 import { AppStateSnapshot, ServerLocation, NodeSourceType, PROXY_GROUPS } from '../../shared/types';
 
+function subscriptionHost(url: string) {
+  try { return new URL(url).hostname; } catch { return '订阅源'; }
+}
+
 interface Props {
   state: AppStateSnapshot;
   busyAction: string | null;
   onAddSubscription: (name: string, url: string, sourceType: NodeSourceType) => Promise<void>;
-  onRefreshSubscription: (id: string) => Promise<void>;
+  onRefreshSubscription: (id?: string) => Promise<void>;
   onDeleteSubscription: (id: string) => Promise<void>;
   onImportRawNodes: (name: string, content: string, sourceType: NodeSourceType) => Promise<void>;
   onDeleteNode: (id: string) => Promise<void>;
@@ -56,6 +61,17 @@ export const NodesView: React.FC<Props> = ({
   const [sortByDelay, setSortByDelay] = useState(false);
 
   const { subscriptions, nodes, groups } = state;
+  const [managerOpen, setManagerOpen] = useState(() => !nodes.length && !subscriptions.length);
+  const [expanded, setExpanded] = useState<string[]>([]);
+  const busy = !!busyAction || !!testing;
+  const failed = subscriptions.filter(s => s.lastError).length;
+  const updating = busyAction === 'refreshAll';
+  const header = React.useRef<HTMLButtonElement>(null);
+  const collapse = () => {
+    setManagerOpen(false);
+    header.current?.focus({ preventScroll: true });
+    header.current?.scrollIntoView({ block: 'nearest' });
+  };
 
   const android = state.core.platform === 'android';
   const [places, setPlaces] = useState<Record<string, ServerLocation>>({});
@@ -155,153 +171,51 @@ export const NodesView: React.FC<Props> = ({
 
   return (
     <div className="space-y-4">
-      <details className="panel py-2" open={nodes.length === 0}>
-        <summary className="cursor-pointer font-medium leading-10 text-cyan-200">添加节点与管理订阅 {subscriptions.length ? '· ' + subscriptions.length : ''}</summary>
-        <div>
-          <div className="mb-3">
-          <div className="inline-flex bg-surface-950 p-1 rounded-xl border border-slate-800">
-            <button
-              onClick={() => setImportTab('jms_url')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${
-                importTab === 'jms_url'
-                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              订阅链接
-            </button>
-            <button
-              onClick={() => setImportTab('manual_uri')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${
-                importTab === 'manual_uri'
-                  ? 'bg-violet-500/20 text-violet-300 border border-violet-500/40'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              粘贴节点
-            </button>
-          </div>
+      <section className="panel py-2 px-3">
+        <div className="flex items-center gap-2">
+          <button ref={header} aria-expanded={managerOpen} aria-controls="subscription-manager"
+            onClick={() => setManagerOpen(open => !open)}
+            className="flex flex-1 gap-1.5 items-center text-left min-w-0 min-h-11 font-medium">
+            <ChevronDown size={16} className={`shrink-0 text-cyan-300 transition-transform ${managerOpen ? 'rotate-180' : ''}`}/>
+            {subscriptions.length ? '订阅管理 · ' + subscriptions.length : '添加节点与订阅'}
+            {!!failed && <span className="text-xs text-amber-300">{failed} 失败</span>}
+          </button>
+          {!!subscriptions.length && <button className="btn shrink-0 px-2" aria-label="更新全部订阅"
+            aria-busy={updating} disabled={busy} onClick={() => onRefreshSubscription()}>
+            <RefreshCw size={14} className={updating ? 'animate-spin' : ''}/>
+            {updating ? '更新中…' : '更新全部'}
+          </button>}
         </div>
-
-        {importTab === 'jms_url' ? (
-          <form onSubmit={handleSubmitSub} className="grid grid-cols-1 md:grid-cols-12 gap-3">
-            <input
-              value={subName}
-              onChange={(e) => setSubName(e.target.value)}
-              placeholder="订阅名称（如 JMS LA）"
-              className="md:col-span-3 bg-surface-950 border border-slate-800 focus:border-cyan-500/60 rounded-xl px-3 py-2 text-xs text-slate-100 outline-none"
-            />
-            <select
-              value={subType}
-              onChange={(e) => setSubType(e.target.value as NodeSourceType)}
-              className="md:col-span-2 bg-surface-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-200 outline-none"
-            >
-              <option value="jms">JMS 订阅</option>
-              <option value="subscription">通用订阅</option>
-              <option value="vps">自建订阅</option>
-            </select>
-            <input
-              value={subUrl}
-              onChange={(e) => setSubUrl(e.target.value)}
-              placeholder="粘贴 JMS 订阅 URL (https://jmssub.net/members/getsub.php?...)"
-              className="md:col-span-5 bg-surface-950 border border-slate-800 focus:border-cyan-500/60 rounded-xl px-3 py-2 text-xs text-slate-100 outline-none font-mono"
-            />
-            <button
-              type="submit"
-              disabled={busyAction === 'addSub' || !subUrl.trim()}
-              className="md:col-span-2 px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-40 text-slate-950 font-semibold text-xs inline-flex items-center justify-center gap-1.5 transition"
-            >
-              <CloudDownload className="w-4 h-4" />
-              {busyAction === 'addSub' ? '拉取中...' : '拉取订阅'}
-            </button>
-          </form>
-        ) : (
-          <form onSubmit={handleSubmitRaw} className="space-y-3">
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-              <input
-                value={rawName}
-                onChange={(e) => setRawName(e.target.value)}
-                placeholder="来源备注（如 日本独立 VPS）"
-                className="sm:col-span-5 bg-surface-950 border border-slate-800 focus:border-violet-500/60 rounded-xl px-3 py-2 text-xs text-slate-100 outline-none"
-              />
-              <select
-                value={rawType}
-                onChange={(e) => setRawType(e.target.value as NodeSourceType)}
-                className="sm:col-span-4 bg-surface-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-200 outline-none"
-              >
-                <option value="vps">独立 VPS</option>
-                <option value="jms">JMS 离线 Base64 / 链接</option>
-                <option value="subscription">其他手动节点</option>
-              </select>
-              <button
-                type="submit"
-                disabled={busyAction === 'importRaw' || !rawContent.trim()}
-                className="sm:col-span-3 px-4 py-2 rounded-xl bg-violet-500 hover:bg-violet-400 disabled:opacity-40 text-white font-semibold text-xs inline-flex items-center justify-center gap-1.5 transition"
-              >
-                <Plus className="w-4 h-4" />
-                解析并导入
-              </button>
-            </div>
-            <textarea
-              rows={3}
-              value={rawContent}
-              onChange={(e) => setRawContent(e.target.value)}
-              placeholder="直接粘贴一行或多行 vless:// / vmess:// / ss:// / trojan:// / hy2:// 链接，或整段 JMS Base64 文本、Clash YAML..."
-              className="w-full bg-surface-950 border border-slate-800 focus:border-violet-500/60 rounded-xl p-3 text-xs text-slate-100 font-mono outline-none resize-y"
-            />
-          </form>
-        )}
-      </div>
-
-      {/* Subscriptions list */}
-      {subscriptions.length > 0 && (
-        <div className="pb-2">
-          <h3 className="text-sm font-semibold text-slate-200 mb-3">已接入订阅 ({subscriptions.length})</h3>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {subscriptions.map((sub) => {
+        <div hidden={!managerOpen} id="subscription-manager" className="space-y-3">
+          {!!subscriptions.length && <div className="grid grid-cols-1 md:grid-cols-2 gap-2 items-start">
+            {subscriptions.map(sub => {
+              const open = expanded.includes(sub.id);
               const usedBytes = (sub.uploadBytes || 0) + (sub.downloadBytes || 0);
-              const pct =
-                sub.totalBytes && sub.totalBytes > 0
-                  ? Math.min(100, Math.round((usedBytes / sub.totalBytes) * 100))
-                  : null;
-              return (
-                <div
-                  key={sub.id}
-                  className="rounded-xl bg-surface-950/80 border border-slate-800 p-3.5 flex flex-col gap-2"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-semibold text-white truncate">{sub.name}</span>
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] border uppercase ${sourceBadge(sub.sourceType)}`}
-                        >
-                          {sub.sourceType}
-                        </span>
-                        <span className="text-[11px] text-slate-400">{sub.nodeCount} 节点</span>
-                      </div>
-                      <div className="text-[11px] text-slate-500 truncate font-mono mt-0.5">{sub.url}</div>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        onClick={() => onRefreshSubscription(sub.id)}
-                        disabled={busyAction === `refresh_${sub.id}`}
-                        className="p-1.5 rounded-lg bg-surface-800 hover:bg-surface-700 text-cyan-300 transition"
-                        title="刷新订阅"
-                      >
-                        <RefreshCw
-                          className={`w-3.5 h-3.5 ${busyAction === `refresh_${sub.id}` ? 'animate-spin' : ''}`}
-                        />
-                      </button>
-                      <button
-                        onClick={() => onDeleteSubscription(sub.id)}
-                        className="p-1.5 rounded-lg bg-surface-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 transition"
-                        title="删除订阅及关联节点"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
+              const pct = sub.totalBytes && sub.totalBytes > 0
+                ? Math.min(100, Math.round((usedBytes / sub.totalBytes) * 100)) : null;
+              return <div key={sub.id} className="min-w-0 rounded-xl bg-surface-950/80 border border-slate-800 px-3 py-2">
+                <div className="flex items-center gap-2">
+                  <button className="flex flex-1 items-center min-w-0 gap-2 text-left"
+                    aria-expanded={open} aria-label={sub.name + ' 订阅详情'}
+                    onClick={() => setExpanded(ids => ids.includes(sub.id)
+                      ? ids.filter(id => id !== sub.id) : [...ids, sub.id])}>
+                    <ChevronDown size={14} className={`shrink-0 text-slate-400 ${open ? 'rotate-180' : ''}`}/>
+                    <span className="min-w-0">
+                      <span className="block font-medium truncate">{sub.name}</span>
+                      <span className="block text-xs text-slate-400 mt-1">{sub.nodeCount} 个节点
+                        {sub.updatedAt ? ' · ' + new Date(sub.updatedAt).toLocaleString('zh-CN', {
+                          month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false
+                        }) : ''}</span>
+                    </span>
+                  </button>
+                  <button aria-label={'更新订阅 ' + sub.name} disabled={busy}
+                    onClick={() => onRefreshSubscription(sub.id)}
+                    className="w-10 h-10 grid place-items-center text-cyan-300 rounded-lg hover:bg-slate-800">
+                    <RefreshCw size={16} className={busyAction === 'refresh_' + sub.id ? 'animate-spin' : ''}/>
+                  </button>
+                </div>
+                {sub.lastError && <p className="text-xs text-amber-300 mt-1 break-words">{sub.lastError}</p>}
+                {open && <div className="mt-2 pt-2 border-t border-slate-800 space-y-2">
                   {pct !== null && sub.totalBytes && (
                     <div>
                       <div className="flex justify-between text-[11px] text-slate-400 mb-1">
@@ -313,15 +227,117 @@ export const NodesView: React.FC<Props> = ({
                       </div>
                     </div>
                   )}
-                  {sub.lastError && <div className="text-[11px] text-rose-400">{sub.lastError}</div>}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
 
-      </details>
+                  <div className="flex items-center gap-2">
+                    <span className={`px-1.5 py-0.5 rounded text-[10px] border uppercase ${sourceBadge(sub.sourceType)}`}>{sub.sourceType}</span>
+                    <span className="min-w-0 truncate flex-1 text-xs text-slate-400">{subscriptionHost(sub.url)}</span>
+                    <button className="shrink-0 text-rose-300 text-xs px-1" disabled={busy}
+                      onClick={() => onDeleteSubscription(sub.id)}>删除订阅</button>
+                  </div>
+                </div>}
+              </div>;
+            })}
+          </div>}
+          <div>
+            <div className="mb-3">
+            <div className="inline-flex bg-surface-950 p-1 rounded-xl border border-slate-800">
+              <button
+                onClick={() => setImportTab('jms_url')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${
+                  importTab === 'jms_url'
+                    ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                订阅链接
+              </button>
+              <button
+                onClick={() => setImportTab('manual_uri')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${
+                  importTab === 'manual_uri'
+                    ? 'bg-violet-500/20 text-violet-300 border border-violet-500/40'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                粘贴节点
+              </button>
+            </div>
+          </div>
+
+          {importTab === 'jms_url' ? (
+            <form onSubmit={handleSubmitSub} className="grid grid-cols-1 md:grid-cols-12 gap-3">
+              <input
+                value={subName}
+                onChange={(e) => setSubName(e.target.value)}
+                placeholder="订阅名称（如 JMS LA）"
+                className="md:col-span-3 bg-surface-950 border border-slate-800 focus:border-cyan-500/60 rounded-xl px-3 py-2 text-xs text-slate-100 outline-none"
+              />
+              <select
+                value={subType}
+                onChange={(e) => setSubType(e.target.value as NodeSourceType)}
+                className="md:col-span-2 bg-surface-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-200 outline-none"
+              >
+                <option value="jms">JMS 订阅</option>
+                <option value="subscription">通用订阅</option>
+                <option value="vps">自建订阅</option>
+              </select>
+              <input
+                value={subUrl}
+                onChange={(e) => setSubUrl(e.target.value)}
+                placeholder="粘贴 JMS 订阅 URL (https://jmssub.net/members/getsub.php?...)"
+                className="md:col-span-5 bg-surface-950 border border-slate-800 focus:border-cyan-500/60 rounded-xl px-3 py-2 text-xs text-slate-100 outline-none font-mono"
+              />
+              <button
+                type="submit"
+                disabled={busy || !subUrl.trim()}
+                className="md:col-span-2 px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-40 text-slate-950 font-semibold text-xs inline-flex items-center justify-center gap-1.5 transition"
+              >
+                <CloudDownload className="w-4 h-4" />
+                {busyAction === 'addSub' ? '拉取中...' : '拉取订阅'}
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handleSubmitRaw} className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                <input
+                  value={rawName}
+                  onChange={(e) => setRawName(e.target.value)}
+                  placeholder="来源备注（如 日本独立 VPS）"
+                  className="sm:col-span-5 bg-surface-950 border border-slate-800 focus:border-violet-500/60 rounded-xl px-3 py-2 text-xs text-slate-100 outline-none"
+                />
+                <select
+                  value={rawType}
+                  onChange={(e) => setRawType(e.target.value as NodeSourceType)}
+                  className="sm:col-span-4 bg-surface-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-200 outline-none"
+                >
+                  <option value="vps">独立 VPS</option>
+                  <option value="jms">JMS 离线 Base64 / 链接</option>
+                  <option value="subscription">其他手动节点</option>
+                </select>
+                <button
+                  type="submit"
+                  disabled={busy || !rawContent.trim()}
+                  className="sm:col-span-3 px-4 py-2 rounded-xl bg-violet-500 hover:bg-violet-400 disabled:opacity-40 text-white font-semibold text-xs inline-flex items-center justify-center gap-1.5 transition"
+                >
+                  <Plus className="w-4 h-4" />
+                  解析并导入
+                </button>
+              </div>
+              <textarea
+                rows={3}
+                value={rawContent}
+                onChange={(e) => setRawContent(e.target.value)}
+                placeholder="直接粘贴一行或多行 vless:// / vmess:// / ss:// / trojan:// / hy2:// 链接，或整段 JMS Base64 文本、Clash YAML..."
+                className="w-full bg-surface-950 border border-slate-800 focus:border-violet-500/60 rounded-xl p-3 text-xs text-slate-100 font-mono outline-none resize-y"
+              />
+            </form>
+          )}
+        </div>
+          <button onClick={collapse} className="w-full flex items-center justify-center gap-1 text-xs text-slate-400 min-h-10">
+            <ChevronDown size={14} className="rotate-180"/>收起
+          </button>
+        </div>
+      </section>
       {nodes.length > 0 && <>
       <div className="space-y-3">
         <div className="segments">
@@ -430,7 +446,7 @@ export const NodesView: React.FC<Props> = ({
                     }}>
                     {testing === node.id ? '检测中…' : node.delayMs === undefined ? '测延迟' : node.delayMs === null ? '失败' : formatDelay(node.delayMs)}
                   </button>
-                  <button className="px-2 text-slate-500 hover:text-rose-300" title="删除节点" onClick={() => onDeleteNode(node.id)}>
+                  <button className="px-2 text-slate-500 hover:text-rose-300" title="删除节点" disabled={busy} onClick={() => onDeleteNode(node.id)}>
                     <Trash2 size={15}/>
                   </button>
                 </div>

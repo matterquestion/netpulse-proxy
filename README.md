@@ -1,10 +1,12 @@
 # NetPulse Proxy
 
-[下载 Android ARM64 v1.8](https://github.com/matterquestion/netpulse-proxy/releases/download/v1.8/NetPulseProxy-android-arm64-v1.8.apk) · [查看发布说明](https://github.com/matterquestion/netpulse-proxy/releases/tag/v1.8)
+[下载 Android ARM64 v1.9](https://github.com/matterquestion/netpulse-proxy/releases/download/v1.9/NetPulseProxy-android-arm64-v1.9.apk) · [查看发布说明](https://github.com/matterquestion/netpulse-proxy/releases/tag/v1.9)
 
-该安装包使用本地调试签名，可覆盖安装同签名的 v1.7。升级后请断开并重新连接一次。
+该安装包使用本地调试签名，可覆盖安装同签名的 v1.8。
 
-APK SHA-256 `8E0BFB027ED2E404D4EE5CB9FF026F74959E45E38C3E4EA998250CF0D77A4B94`
+APK SHA-256 `8726932AC4176901DA70CCD1F517F8B7F773D9D612AB9B0D317D7CCDA92D9CEC`
+
+在「节点」页点击「更新全部」即可批量刷新订阅。点击「订阅管理」展开或收起列表，点订阅名称查看详情。更新失败的订阅会保留原节点，可点击对应的刷新按钮单独重试。手动导入的节点不参与更新。
 
 ## 获取和更新源码
 

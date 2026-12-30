@@ -215,12 +215,15 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleRefreshSubscription = async (id: string) => {
-    setBusyAction(`refresh_${id}`);
+  const handleRefreshSubscription = async (id?: string) => {
+    if (busyAction) return;
+    setBusyAction(id ? 'refresh_' + id : 'refreshAll');
     try {
       const res = await bridge.refreshSubscription(id);
-      if (!res.ok) showToast('err', res.error || '刷新订阅失败');
-      else showToast('ok', `订阅已刷新，共 ${res.count} 个节点`);
+      if (!res.ok) showToast('err', res.error);
+      else if (res.failed) showToast('err', id ? '订阅更新失败，已保留原节点' :
+        `已更新 ${res.updated} 个订阅，${res.failed} 个失败并保留原节点`);
+      else showToast('ok', `已更新 ${res.updated} 个订阅，共 ${res.count} 个节点`);
     } catch (err) {
       reportError(err);
     } finally {

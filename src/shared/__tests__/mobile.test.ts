@@ -7,6 +7,7 @@ import { appChoice, changeAppPolicy, setRoutingRule, effectiveMode } from '../ro
 import { mapConnection, trafficRuleKeys } from '../connectionInfo';
 
 const native = vi.hoisted(() => ({
+  fetchUrl: vi.fn(async (_: { url: string }) => ({statusCode:200, body:'', userInfoHeader:''})),
   rememberSelection: vi.fn(async () => {}),
   connectionOwners: vi.fn(async () => ({})),
   getVpnStatus: vi.fn(async () => ({ running: false })),
@@ -39,6 +40,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.resetModules();
   vi.clearAllMocks();
+  native.fetchUrl.mockReset();
   native.getVpnStatus.mockResolvedValue({ running: false });
   let saved = '';
   vi.stubGlobal('localStorage', {
@@ -53,6 +55,66 @@ afterEach(() => {
 });
 
 describe('Android bridge', () => {
+  const response = (host: string, name: string) => ({
+    statusCode: 200, body: 'trojan://test@' + host + ':443#' + name, userInfoHeader:'upload=20; total=500'
+  });
+  async function withFeeds() {
+    const api = await prepare();
+    for (const name of ['a', 'b', 'c']) {
+      await vi.advanceTimersByTimeAsync(5);
+      native.fetchUrl.mockResolvedValueOnce(response(name + '.example', name));
+      expect((await api.addSubscriptionUrl({name, sourceType:'subscription', url:'https://' + name + '.example/feed'})).ok).toBe(true);
+    }
+    native.fetchUrl.mockClear();
+    native.getVpnStatus.mockResolvedValue({running:true});
+    await api.startCore();
+    return api;
+  }
+
+  it('merges all successful subscriptions once and preserves manual imports and failed feeds', async () => {
+    const api = await withFeeds();
+    const before = await api.getSnapshot();
+    native.fetchUrl.mockResolvedValueOnce(response('new.example','b'))
+      .mockRejectedValueOnce(Error('private link')).mockResolvedValueOnce(response('next.example','c'));
+    expect(await api.refreshSubscription()).toEqual({ok:true, updated:2, failed:1, count:2});
+    expect(native.fetchUrl).toHaveBeenCalledTimes(3);
+    expect(native.reloadConfig).toHaveBeenCalledTimes(1);
+    expect(native.startVpn).toHaveBeenCalledTimes(1);
+    const after = await api.getSnapshot();
+    expect(after.nodes.map(n=>n.server)).toEqual(['node0.example','node1.example','new.example','b.example','next.example']);
+    expect(new Set(after.nodes.map(n=>n.name)).size).toBe(5);
+    expect(after.nodes[3]).toEqual(before.nodes[3]);
+    expect(after.subscriptions[1].lastError).toContain('保留');
+    expect(JSON.stringify(after.subscriptions)).not.toContain('private link');
+    const id = after.subscriptions[1].id;
+    native.fetchUrl.mockResolvedValueOnce(response('fixed.example','b'));
+    expect(await api.refreshSubscription(id)).toMatchObject({updated:1,failed:0});
+    expect((await api.getSnapshot()).subscriptions[1].lastError).toBeNull();
+    expect(native.fetchUrl).toHaveBeenCalledTimes(4);
+  });
+
+  it('never replaces nodes with a failed or empty response and blocks concurrent refreshes', async () => {
+    const api = await withFeeds();
+    const before = await api.getSnapshot();
+    native.fetchUrl.mockResolvedValueOnce({...response('fake.example','x'),statusCode:403})
+      .mockResolvedValueOnce({...response('fake.example','y'),body:''}).mockRejectedValueOnce(Error('timeout'));
+    const all = api.refreshSubscription();
+    expect((await api.refreshSubscription()).ok).toBe(false);
+    expect(await all).toMatchObject({updated:0,failed:3});
+    expect((await api.getSnapshot()).nodes).toEqual(before.nodes);
+    expect(native.reloadConfig).not.toHaveBeenCalled();
+  });
+
+  it('retains prior subscriptions when the running core rejects the batch', async () => {
+    const api = await withFeeds();
+    const before = await api.getSnapshot();
+    native.fetchUrl.mockResolvedValue(response('new.example','test'));
+    native.reloadConfig.mockResolvedValueOnce({ok:false});
+    expect((await api.refreshSubscription()).ok).toBe(false);
+    expect((await api.getSnapshot()).nodes).toEqual(before.nodes);
+    expect((await api.getSnapshot()).subscriptions).toEqual(before.subscriptions);
+  });
+
   it('does not infer the US from JMS identifiers, host names or IP prefixes', () => {
     for (const server of ['203.0.113.10', '198.51.100.20', 'c5s2.jamjams.net'])
       expect(detectNodeRegion('JMS-111@c5s2.portablesub.net', server).id).toBe('other');

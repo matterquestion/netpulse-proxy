@@ -1,3 +1,4 @@
+import type { RefreshResult } from '../src/shared/subscriptions';
 import { contextBridge, ipcRenderer } from 'electron';
 import {
   ActiveConnection,
@@ -34,7 +35,7 @@ export interface NetPulseApi {
     url: string;
     sourceType: NodeSourceType;
   }) => Promise<{ ok: boolean; count?: number; error?: string }>;
-  refreshSubscription: (id: string) => Promise<{ ok: boolean; count?: number; error?: string }>;
+  refreshSubscription: (id?: string) => Promise<RefreshResult>;
   deleteSubscription: (id: string) => Promise<{ ok: boolean }>;
   importRawNodes: (payload: {
     name: string;

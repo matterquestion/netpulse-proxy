@@ -1,3 +1,4 @@
+import { createSubscriptionRefresh } from '../../shared/subscriptions';
 import { capturePolicy, defaultRouting, effectiveMode, exitPort } from '../../shared/routing';
 import { mapConnection, ownerQuery, type ConnectionReport } from '../../shared/connectionInfo';
 import { Capacitor, registerPlugin } from '@capacitor/core';
@@ -746,36 +747,25 @@ function createMobileOrWebAdapter(): NetPulseApi {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
     },
-    refreshSubscription: async (id) => {
-      const sub = store.subscriptions.find((s) => s.id === id);
-      if (!sub) return { ok: false, error: '未找到订阅' };
-      try {
-        const r = isAndroid
-          ? await AndroidVpn.fetchUrl({
-              url: sub.url,
-              viaProxy: running,
-              proxyPort: store.settings.mixedPort
-            })
-          : { body: await (await fetch(sub.url)).text(), userInfoHeader: '' };
-        const others = store.nodes.filter((n) => n.sourceId !== id);
-        const parsed = parseProxyInput(
-          r.body,
-          id,
-          sub.name,
-          sub.sourceType,
-          others.map((n) => n.name)
-        );
-        if (parsed.length === 0) return { ok: false, error: '更新失败：未解析到有效节点' };
-        const userInfo = parseSubscriptionUserInfo(r.userInfoHeader);
-        const subscriptions = store.subscriptions.map((s) =>
-          s.id === id ? { ...s, nodeCount: parsed.length, updatedAt: Date.now(), ...userInfo } : s
-        );
-        await applyConfig({ subscriptions, nodes: [...others, ...parsed] });
-        return { ok: true, count: parsed.length };
-      } catch (err) {
-        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    refreshSubscription: createSubscriptionRefresh(
+      () => store,
+      async url => {
+        if (isAndroid) {
+          const res = await AndroidVpn.fetchUrl({ url, viaProxy: running, proxyPort: store.settings.mixedPort });
+          if (res.statusCode < 200 || res.statusCode >= 300) throw Error('订阅请求失败');
+          return res;
+        }
+        const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
+        if (!response.ok) throw Error('订阅请求失败');
+        return { body: await response.text(), userInfoHeader: response.headers.get('subscription-userinfo') || '' };
+      },
+      async (next, changed) => {
+        if (changed) return applyConfig(next);
+        store.subscriptions = next.subscriptions;
+        saveLocalStore(store);
+        emit();
       }
-    },
+    ),
     deleteSubscription: async (id) => {
       await applyConfig({
         subscriptions: store.subscriptions.filter(s => s.id !== id),

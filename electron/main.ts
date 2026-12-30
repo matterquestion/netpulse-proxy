@@ -1,3 +1,4 @@
+import { createSubscriptionRefresh } from '../src/shared/subscriptions';
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Tray } from 'electron';
 import { execFile } from 'child_process';
 import { readFile } from 'fs/promises';
@@ -617,52 +618,22 @@ function registerIpcHandlers(): void {
     }
   );
 
-  ipcMain.handle('netpulse:refreshSubscription', async (_e, subId: string) => {
-    const data = store.getData();
-    const target = data.subscriptions.find((s) => s.id === subId);
-    if (!target) return { ok: false, error: '未找到该订阅' };
-
-    try {
-      const fetched = await fetchSubscriptionContent(target.url);
-      const otherNodes = data.nodes.filter((n) => n.sourceId !== subId);
-      const parsedNodes = parseProxyInput(
-        fetched.body,
-        subId,
-        target.name,
-        target.sourceType,
-        otherNodes.map((n) => n.name)
-      );
-      if (parsedNodes.length === 0) {
-        return { ok: false, error: '更新后未解析到有效节点，保留原节点列表' };
+  const refreshSubscription = createSubscriptionRefresh(
+    () => store.getData(), fetchSubscriptionContent,
+    async (next, changed) => {
+      const { subscriptions, nodes } = store.getData();
+      store.replaceCatalog(next.subscriptions, next.nodes);
+      try {
+        if (changed) await reloadCoreConfigIfRunning();
+      } catch (err) {
+        store.replaceCatalog(subscriptions, nodes);
+        throw err;
+      } finally {
+        emitState();
       }
-      const userInfo = parseSubscriptionUserInfo(fetched.userInfoHeader);
-      const updatedSubs = data.subscriptions.map((s) =>
-        s.id === subId
-          ? {
-              ...s,
-              nodeCount: parsedNodes.length,
-              updatedAt: Date.now(),
-              lastError: null,
-              ...userInfo
-            }
-          : s
-      );
-      store.setSubscriptions(updatedSubs);
-      store.setNodes([...otherNodes, ...parsedNodes]);
-      pushLog('info', 'app', `已刷新订阅「${target.name}」(${parsedNodes.length} 个节点)`);
-      await reloadCoreConfigIfRunning();
-      emitState();
-      return { ok: true, count: parsedNodes.length };
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      const updatedSubs = data.subscriptions.map((s) =>
-        s.id === subId ? { ...s, lastError: message } : s
-      );
-      store.setSubscriptions(updatedSubs);
-      emitState();
-      return { ok: false, error: message };
     }
-  });
+  );
+  ipcMain.handle('netpulse:refreshSubscription', (_e, id?: string) => refreshSubscription(id));
 
   ipcMain.handle('netpulse:deleteSubscription', async (_e, subId: string) => {
     const data = store.getData();
